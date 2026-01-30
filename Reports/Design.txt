@@ -1,0 +1,553 @@
+# **System Goal and Overview**
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# **Goal**:
+ Implement the DIRT algorithm as an EMR (Hadoop MapReduce) application that measures similarity between two dependency paths / sentences, using the biarcs dataset and a provided test set (positive/negative).
+# **Overview**
+The application runs as a pipeline of MapReduce jobs (Steps 1–7). The first steps (1-4) compute statistics needed for MI (mutual information), then MI values are computed, then path representations are built, and finally similarity between pairs of paths from the test set is computed and written to output.
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+2. Inputs:
+    small input : for small input we put 10 files from the link 
+    big input : for small input we put 99 files from the link
+
+    2.2 Test set input
+        - Provided files: positive-preds.txt and negative-preds.txt.
+        - In format path0 \t path1 .
+
+3. Outputs:
+    - S3 output path:           s3://dirt-bucket-2026/output/DIRT_Step7_Output/       
+    - Log:                      s3://dirt-bucket-2026/logs/
+    - Step outputs              s3://dirt-bucket-2026/output/           
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+3. System Architecture
+----------------------
+3.1 High-level architecture
+Local machine
+  -> Runner (creates EMR cluster + submits step)
+  -> S3 (input jars, inputs, outputs, logs)
+  -> EMR cluster (StepRunner + Hadoop steps 1 - 7)
+
+3.2 Components
+------------------
+A) Runner (local)
+- Responsibility:
+  - Connects to AWS EMR.
+  - Creates a Job Flow (cluster) with the required instance types/count.
+  - Submits StepRunner as a Hadoop Jar step.
+  - Passes the program arguments (test-set choice + list of S3 inputs).
+  - Sets LogUri for step logs.
+
+B) StepRunner (on EMR)
+- Responsibility:
+  - Defines Steps 1–7 (job names, mapper/reducer classes, number of reducers).
+  - Sets input/output paths per step.
+  - Runs the steps as a pipeline and fails the cluster if any step fails.
+
+C) Steps 1–7 (MapReduce)
+- Each step is implemented as a MapReduce job with Mapper/Reducer (and optionally Combiner/Partitioner).
+- Output of step i becomes input of step i+1.
+
+
+3.3 EMR configuration (from Runner.java)
+- Region: us-east-1
+- Release label: emr-5.0.0
+- Hadoop version: 2.7.2
+- Master instance type: m4.xlarge
+- Core instance type: m4.xlarge
+- Instance count: 8
+- Service role: EMR_DefaultRole
+- EC2 job role: EMR_EC2_DefaultRole
+- Jar location: s3://dirt-bucket-2026/my-aws-app-1.0-SNAPSHOT.jar
+- Main class: StepRunner
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+# **the characteristic of the keys and the values of the mappers and the reducers**
+we have Step runner :
+the step runnner is the responsoble for runn all the steps
+ 
+1. Step 1 — Filter + counts for |*,slot,*|  :
+in this step we get the files input then  filter invalid biarc and compute a count thats will need it for the calculate the mi   -->  |* slot *|
+        map :
+            input :
+                key : line number
+                value: BIrac                                            <-- fix that 
+            
+            Output:
+                Key :   *,slotX ,*          Value:  path ,slotX, X-Word,|p,slot,w|,x-filler,y-filler                                                                       
+                        *,slotY ,*                  path ,sloty, y-Word,|p,slot,w|,x-filler,y-filler 
+    
+        reduce:
+            input :
+                key :   *,slot ,* 
+                value:[ (path ,slot, Word,|p,slot,w|,x-filler,y-filler) ,(path ,slot, Word,|p,slot,w|,x-filler,y-filler), ..... ]
+            
+            output:
+                key :   path ,slot, Word,|p,slot,w|,x-filler,y-filler
+                value:  sum(  |P SLOT w |  )
+    
+
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 175,910,922
+                        size ≈ 33.87 bytes/record (File Input Bytes Read 5,957,272,885 / 175,910,922)
+                    output:
+                        number = 13,197,298
+                        size ≈ 58.76 bytes/pair (Map output bytes 775,438,121 / 13,197,298)
+
+                reducer ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 14.89 bytes/record (Reduce shuffle bytes 196,464,522 / 13,197,298)
+                    output:
+                        number = 13,197,298
+                        size ≈ 54.34 bytes/record (File Output Bytes Written 717,154,413 / 13,197,298)
+                
+                estimate memory usage ->
+                        observed memory (counters): heap ≈ 29.89 GiB, physical ≈ 34.32 GiB
+        big input -> 
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 1,783,018,535
+                        size ≈ 33.12 bytes/record (File Input Bytes Read 59,059,468,351 / 1,783,018,535)
+
+                    output:
+                        number = 189,425,546
+                        size ≈ 57.33 bytes/pair (Map output bytes 10,859,043,196 / 189,425,546)
+
+                reducer ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 14.57 bytes/record (Reduce shuffle bytes 2,760,051,817 / 189,425,546)
+
+                    output:
+                        number = 189,425,546
+                        size ≈ 54.04 bytes/record (File Output Bytes Written 10,236,181,000 / 189,425,546)
+                
+            estimate memory usage ->
+                observed memory (counters): heap ≈ 168.65 GiB, physical ≈ 228.86 GiB
+                
+                   
+
+2. step 2   — Compute |p,slot,*| :
+in this step we have already 2/4 parmeters need to claculate , in step 2 we calculate -> |P SLOT *|
+        map :
+            input :
+                key :   line number 
+                value:  p ,slot ,word ,|P SLOT w | , x,y 
+
+            output:
+                key :   p,slot,*
+                value:  p ,slot ,word ,|P SLOT w | , x,y,|* slot *|
+        
+        reduce:
+            input :
+                key :   p slot *           
+                value:  p ,slot ,word ,|P SLOT w | , x,y|* slot *|
+                
+            output:
+                key :   p, slot, w, |P SLOT w |, x, y, |*,slot,*| 
+                value:  |p,slot,*|
+
+
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 54.35 bytes/record (File Input Bytes Read 717,214,818 / 13,197,298)
+                    
+                    output:
+                        number = 13,197,298
+                        size ≈ 79.45 bytes/pair (Map output bytes 1,048,502,477 / 13,197,298)
+
+                reducer ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 15.62 bytes/record (Reduce shuffle bytes 206,091,864 / 13,197,298)
+                    
+                    output:
+                        number: 13,197,298
+                        size: ≈ 61.08 bytes/record (File Output Bytes Written 806,048,964 / 13,197,298)
+
+                estimate memory usage ->
+                    observed memory (counters): heap ≈ 33.50 GiB, physical ≈ 33.05 GiB
+            
+        big input -> 
+            (K,V) pairs:    
+                mapper ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 54.04 bytes/record (File Input Bytes Read 10,237,502,190 / 189,425,546)
+    
+                    output:
+                        number = 189,425,546
+                        size ≈ 78.25 bytes/pair (Map output bytes 14,820,111,567 / 189,425,546)
+
+                reducer ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 15.40 bytes/record (Reduce shuffle bytes 2,916,443,174 / 189,425,546)
+    
+                    output:
+                        number = 189,425,546
+                        size ≈ 60.97 bytes/record (File Output Bytes Written 11,549,193,927 / 189,425,546)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 190.41 GiB, physical ≈ 186.02 GiB
+
+
+
+3. step 3    — Compute |*,slot,w|   :
+    This step calculate |*,slot,w|
+        map :
+            input :
+                key :    line number 
+                value:   p, slot, w, |p slot w | , x, y, |*,slot,*| |p,slot,*|
+
+            output:
+                key :   *, slot, w
+                value:  p, slot, w, |p slot w | , x, y, |*,slot,*|, |p,slot,*|
+        
+        reduce:
+            input :
+                key :   *, slot, w
+                value:  [ (p, slot, w, |p slot w| , x, y, |*,slot,*|, |p,slot,*|),(p, slot, w, |p slot w | , x, y, |*,slot,*|, |p,slot,*|)...]                
+            output:
+                key :   p, slot, w, |p slot w|, x, y, |*,slot,*|, |p,slot,*|
+                value:  |*,slot,w|
+
+
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 61.08 bytes/record (File Input Bytes Read 806,117,040 / 13,197,298)
+                    
+                    output:
+                        number = 13,197,298
+                        size ≈ 81.84 bytes/pair (Map output bytes 1,080,065,642 / 13,197,298)
+
+                reducer ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 17.26 bytes/record (Reduce shuffle bytes 227,839,822 / 13,197,298)
+    
+                    output:
+                        number = 13,197,298
+                        size ≈ 68.41 bytes/record (File Output Bytes Written 902,762,007 / 13,197,298)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 23.19 GiB, physical ≈ 22.88 GiB
+            
+        big input -> 
+            (K,V) pairs:    
+                mapper ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 60.97 bytes/record (File Input Bytes Read 11,550,812,028 / 189,425,546)
+                    
+                    output:
+                        number = 189,425,546
+                        size ≈ 81.53 bytes/pair (Map output bytes 15,444,761,314 / 189,425,546)
+
+    
+                reducer ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 16.84 bytes/record (Reduce shuffle bytes 3,189,405,066 / 189,425,546)
+    
+                    output:
+                        number = 189,425,546
+                        size ≈ 69.43 bytes/record (File Output Bytes Written 13,152,710,126 / 189,425,546)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 219.56 GiB, physical ≈ 235.78 GiB
+
+        
+
+4. step 4   — Compute MI(p,slot,w) : 
+    Last step related to the mi caluclate value , in step 3 we have already all the 4 parmeters to get the mi value .
+        map :
+            input :
+                key : line number
+                value: p, slot, w, |p,slot,w|, x, y, |*,slot,*|, |p,slot,* | |*,slot,w|
+
+            output:
+                key :   p, slot, w
+                value:  mi(p, slot, w)
+        
+        reduce:
+         No aggregation, serialization only
+            input :
+                key :   p, slot, w
+                value:  mi(p, slot, w)
+                
+            output:
+                key :   p, slot, w
+                value:  mi(p, slot, w)
+
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 68.41 bytes/record (File Input Bytes Read 902,863,549 / 13,197,298)
+                    
+                    output:
+                        number = 13,197,298
+                        size ≈ 49.26 bytes/pair (Map output bytes 650,122,864 / 13,197,298)
+
+                reducer ->
+                    input:
+                        number = 13,197,298
+                        size ≈ 15.22 bytes/record (Reduce shuffle bytes 200,849,242 / 13,197,298)
+    
+                    output:
+                        number = 2,667,960
+                        size ≈ 50.72 bytes/record (File Output Bytes Written 135,310,943 / 2,667,960)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 24.49 GiB, physical ≈ 23.86 GiB
+            
+        big input -> 
+            (K,V) pairs:    
+                mapper ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 69.43 bytes/record (File Input Bytes Read 13,154,476,700 / 189,425,546)
+    
+                    output:
+                        number = 189,425,546
+                        size ≈ 48.18 bytes/pair (Map output bytes 9,126,707,444 / 189,425,546)
+
+    
+                reducer ->
+                    input:
+                        number = 189,425,546
+                        size ≈ 15.11 bytes/record (Reduce shuffle bytes 2,861,368,667 / 189,425,546)
+    
+                    output:
+                        number = 35,772,765
+                        size ≈ 50.08 bytes/record (File Output Bytes Written 1,791,434,752 / 35,772,765)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 190.41 GiB, physical ≈ 186.02 GiB
+
+
+
+5. step 5:
+     Groups each path with its filler words (for X/Y slots) and their MI values
+        map :
+            input :
+                key :   line number 
+                value:  path , slot , word \t mi()
+
+            output:
+                key :   path 
+                value:  word ,slot  , mi()
+        
+        reduce:
+            input :
+                key :   path 
+                value:  [(word ,slot  , mi()) ,(word ,slot  , mi()) , ....]
+                
+            output:
+                key :   path 
+                value:  "word , slot , mi() # word , slot , mi() # word , slot , mi()#....#" 
+
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 2,667,960
+                        size ≈ 50.72 bytes/record (File Input Bytes Read 135,310,943 / 2,667,960)
+                    
+                    output:
+                        number = 1,890,215
+                        size ≈ 42.82 bytes/pair (Map output bytes 80,939,109 / 1,890,215)
+
+                reducer ->
+                    input:
+                        number = 1,890,215
+                        size ≈ 25.42 bytes/record (Reduce shuffle bytes 48,037,755 / 1,890,215)
+                    output:
+                        number = 39,722
+                        size ≈ 1,326.75 bytes/record (File Output Bytes Written 52,701,073 / 39,722)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 18.99 GiB, physical ≈ 18.71 GiB
+            
+        big input -> 
+            (K,V) pairs:    
+                mapper ->
+                    input:
+                        number = 35,772,765
+                        size ≈ 50.08 bytes/record (File Input Bytes Read 1,791,638,666 / 35,772,765)
+    
+                    output:
+                        number = 24,854,305
+                        size ≈ 42.27 bytes/pair (Map output bytes 1,050,523,153 / 24,854,305)
+
+                reducer ->
+                    input:
+                        number = 24,854,305
+                        size ≈ 26.21 bytes/record (Reduce shuffle bytes 651,344,447 / 24,854,305)
+    
+                    output:
+                        number = 591,448
+                        size ≈ 1,169.13 bytes/record (File Output Bytes Written 691,481,843 / 591,448)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 38.14 GiB, physical ≈ 38.14 GiB
+
+
+
+6. Step 6:
+    in this step we have 2 input - 1:step 5 output  path\t"w,slot,mi()#....#" 2: test set provided in the assignment (positave / negative)
+    the mapper will handle this 2 inputs detect by the delmiters and does for each type different proccess 
+        map :
+            input 1:
+                key :   line number
+                value:  path\t"w,slot,mi()#....#"
+            output1:
+                key :   path 
+                value:  w,slot,mi()#w,slot,mi()...  
+            input 2:
+                key :   line number
+                value:  path0 \t path1 
+
+            output2:it emit two 
+                key :    path0      value:  0@path1
+                         path1              1@path0     
+
+        reduce:
+            input :
+                key :   path 
+                value:  [w,slot,mi()#w,slot,mi()#....   0@path1]
+                
+            output:
+                key :   path
+                value:  w,slot,mi()#0@path1#w,slot,mi()#....   
+        
+        
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 42,203
+                        size ≈ 1,250.43 bytes/record (File Input Bytes Read 52,772,061 / 42,203)
+    
+                    output:
+                        number = 44,684
+                        size ≈ 1,183.37 bytes/pair (Map output bytes 52,877,835 / 44,684)
+
+                reducer ->
+                    input:
+                        number = 44,684
+                        size ≈ 941.88 bytes/record (Reduce shuffle bytes 42,089,444 / 44,684)
+    
+                    output:
+                        number = 39,962
+                        size ≈ 1,321.83 bytes/record (File Output Bytes Written 52,822,839 / 39,962)
+
+        estimate memory usage:
+            observed memory (counters): heap ≈ 4.84 GiB, physical ≈ 4.85 GiB
+            
+        big input -> 
+            (K,V) pairs:    
+                mapper ->
+                    input:
+                        number = 593,929
+                        size ≈ 1,164.50 bytes/record (File Input Bytes Read 691,632,621 / 593,929)
+    
+                    output:
+                        number = 596,410
+                        size ≈ 1,160.37 bytes/pair (Map output bytes 692,055,722 / 596,410)
+
+                reducer ->
+                    input:
+                        number = 596,410
+                        size ≈ 960.77 bytes/record (Reduce shuffle bytes 573,010,904 / 596,410)
+    
+                    output:
+                        number = 591,458
+                        size ≈ 1,170.18 bytes/record (File Output Bytes Written 692,151,856 / 591,458)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 11.76 GiB, physical ≈ 11.50 GiB
+
+
+
+7. Step 7   — Similarity computation and final output : 
+    The last step , the mapper will emit two path to compare as key and the value will be all the word that filed these two path with the slot word mi then can calculate the Similarity measure 
+        map :
+            input :
+                key :   line number
+                value:  path0 \t w,slot,mi()#0@path1#w,slot,mi()#
+
+            output:
+                key : path0 @ path1
+                value: word , slot , mi # 0@path1# w , slot , mi #....
+
+        reduce:
+            input :
+                key :   path0 @ path1
+                value:  [w,slot,mi(),0,w,slot,mi(),1,....]
+                
+            output:
+                key :   path0 path1
+                value:  s(path0 , path1)
+
+
+        small input ->
+            (K,V) pairs:
+                mapper ->
+                    input:
+                        number = 39,962
+                        size ≈ 1,321.83 bytes/record (File Input Bytes Read 52,822,839 / 39,962)
+    
+                    output:
+                        number = 217,884
+                        size ≈ 58.00 bytes/pair (Map output bytes 12,637,915 / 217,884)
+
+                reducer ->
+                    input:
+                        number = 217,884
+                        size ≈ 25.10 bytes/record (Reduce shuffle bytes 5,468,730 / 217,884)
+    
+                    output:
+                        number = 7
+                        size ≈ 49.71 bytes/record (File Output Bytes Written 348 / 7)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 2.92 GiB, physical ≈ 2.89 GiB
+            
+        big input -> 
+            (K,V) pairs:    
+                mapper ->
+                    input:
+                        number = 591,458
+                        size ≈ 1,170.51 bytes/record (File Input Bytes Read 692,308,187 / 591,458)
+    
+                    output:
+                        number = 3,890,636
+                        size ≈ 56.35 bytes/pair (Map output bytes 219,220,468 / 3,890,636)
+
+                reducer ->
+                    input:
+                        number = 3,890,636
+                        size ≈ 26.47 bytes/record (Reduce shuffle bytes 102,971,098 / 3,890,636)
+                    output:
+                        number = 490
+                        size: ≈ 47.92 bytes/record (File Output Bytes Written 23,479 / 490)
+
+            estimate memory usage:
+                observed memory (counters): heap ≈ 10.96 GiB, physical ≈ 10.39 GiB
+        
